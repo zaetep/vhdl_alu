@@ -1,0 +1,245 @@
+library IEEE;
+use     IEEE.std_logic_1164.all;
+use     IEEE.numeric_std.all;
+use     std.textio.all;
+
+entity TB is
+end TB;
+
+----------------------------
+architecture ALU of TB is
+----------------------------
+  constant  BITS   : natural := 8;
+  signal    RESET  : std_logic;
+  signal    CLOCK  : std_logic;
+  signal    ENABLE : std_logic;
+  signal    OPCODE : std_logic_vector      (3 downto 0);
+  signal    DIN    : std_logic_vector (BITS-1 downto 0);
+  signal    ACCUM  : std_logic_vector (BITS-1 downto 0);
+  signal    FLAGS  : std_logic_vector      (3 downto 0);
+
+  constant  TCLK  : time    :=  1 uS;
+  signal    DONE  : boolean := FALSE;
+begin
+
+-------------------
+--  Unit Under Test
+-------------------
+
+  UUT: entity work.ALU(RTL)
+    generic map ( BITS   => BITS )
+    port map    ( RESET  => RESET,
+                  CLOCK  => CLOCK,
+                  ENABLE => ENABLE,
+                  OPCODE => OPCODE,
+                  DIN    => DIN,
+                  ACCUM  => ACCUM,
+                  FLAGS  => FLAGS );
+
+----------------------
+--  Clock/Reset Driver
+----------------------
+
+  process begin
+    RESET <= '1', '0' after TCLK;
+    CLOCK <= '0';
+    wait for 2 * TCLK;
+    while not DONE loop
+      CLOCK <= '1', '0' after TCLK / 2;
+      wait for TCLK;
+    end loop;
+    report "Simulation complete" severity note;
+    wait;
+  end process;
+
+---------------------
+--  Input Data Driver
+---------------------
+
+    process
+      variable  LFSR : std_logic_vector (1 to 23) := "011" & x"C0DED";
+      impure function RANDOM (SIZE : natural) return std_logic_vector is
+        variable RTN : std_logic_vector (1 to SIZE);
+       begin
+        for I in 1 to SIZE loop
+          LFSR    := (LFSR (18) xor LFSR (23)) & LFSR (1 to 22); -- CCITT O.151 test pattern
+          RTN (I) :=  LFSR (1);
+        end loop;
+        return RTN;
+      end RANDOM;
+    begin
+      wait for 2 * TCLK;
+      for I in 1 to 2048 loop
+        OPCODE <= RANDOM (OPCODE'length);
+        DIN    <= RANDOM (DIN'length);
+        ENABLE <= LFSR(23);
+        loop
+          wait until CLOCK  = '1';
+          exit when  ENABLE = '1';
+        end loop;
+      end loop;
+
+    DONE <= TRUE;
+    wait;
+  end process;
+
+-----------------------
+--  Output Data Monitor
+-----------------------
+
+--  Repeat output monitors as needed
+
+  process 
+    variable RESULT       : unsigned (BITS   downto 0);
+    variable A, B         : unsigned (BITS-1 downto 0) := (others => '0');
+    variable N, V, C, Z   : std_logic := '0';
+    variable CHECK        : std_logic := '0';
+  begin
+    wait until CLOCK = '1';
+    if (CHECK = '1') then
+      assert (A = unsigned(ACCUM)) report "Incorrect accumulator value" severity error;
+      assert (N = FLAGS (3))       report "Incorrect N flag state"      severity error;
+      assert (V = FLAGS (2))       report "Incorrect V flag state"      severity error;
+      assert (C = FLAGS (1))       report "Incorrect C flag state"      severity error;
+      assert (Z = FLAGS (0))       report "Incorrect Z flag state"      severity error;
+    end if;
+    CHECK := ENABLE;
+
+    if (ENABLE = '1') then
+      case OPCODE is
+        when "0000" =>  if (C = '0') -- ADD
+                          then RESULT := resize (A, BITS+1) + resize (B, BITS+1);
+                          else RESULT := resize (A, BITS+1) + resize (B, BITS+1) + 1;
+                        end if;
+                        if (A (BITS-1) /= B (BITS-1))
+                          then V := '0';
+                        elsif (B (BITS-1) = '0')
+                          then V :=     RESULT (BITS-1);
+                          else V := not RESULT (BITS-1);
+                        end if;
+                        if (RESULT (BITS-1 downto 0) = 0)
+                          then Z := '1';
+                          else Z := '0';
+                        end if;
+                        C := RESULT (BITS);
+                        N := RESULT (BITS-1);
+                        A := RESULT (BITS-1 downto 0);
+        when "0001" =>  if (C = '0')  --  SUB
+                          then RESULT := resize (A, BITS+1) - resize (B, BITS+1) - 1;
+                          else RESULT := resize (A, BITS+1) - resize (B, BITS+1);
+                        end if;
+                        if (A (BITS-1) = B (BITS-1))
+                          then V := '0';
+                        elsif (B (BITS-1) = '1')
+                          then V :=     RESULT (BITS-1);
+                          else V := not RESULT (BITS-1);
+                        end if;
+                        if (RESULT (BITS-1 downto 0) = 0)
+                          then Z := '1';
+                          else Z := '0';
+                        end if;
+                        C := not RESULT (BITS);
+                        N := RESULT (BITS-1);
+                        A := RESULT (BITS-1 downto 0);
+        when "0010" =>  RESULT := resize (A, BITS+1) + 1;  --  INC
+                        if (RESULT (BITS-1 downto 0) = 0)
+                          then Z := '1';
+                          else Z := '0';
+                        end if;
+                        C := RESULT (BITS);
+                        N := RESULT (BITS-1);
+                        A := RESULT (BITS-1 downto 0);
+        when "0011" =>  RESULT := resize (A, BITS+1) - 1;  --  DEC
+                        if (RESULT (BITS-1 downto 0) = 0)
+                          then Z := '1';
+                          else Z := '0';
+                        end if;
+                        C := RESULT (BITS);
+                        N := RESULT (BITS-1);
+                        A := RESULT (BITS-1 downto 0);
+        when "0100" =>  RESULT := resize (A, BITS+1) - resize (B, BITS+1); -- CMP
+                        if (A (BITS-1) = B (BITS-1))
+                          then V := '0';
+                        elsif (B (BITS-1) = '1')
+                          then V :=     RESULT (BITS-1);
+                          else V := not RESULT (BITS-1);
+                        end if;
+                        if (RESULT (BITS-1 downto 0) = 0)
+                          then Z := '1';
+                          else Z := '0';
+                        end if;
+                        C := not RESULT (BITS);
+                        N := RESULT (BITS-1);
+        when "0101" =>  RESULT := A & C; -- SLL
+                        if (RESULT (BITS-1 downto 0) = 0)
+                          then Z := '1';
+                          else Z := '0';
+                        end if;
+                        C := RESULT (BITS);
+                        N := RESULT (BITS-1);
+                        A := RESULT (BITS-1 downto 0);
+        when "0110" =>  RESULT := A(0) & C & A(BITS-1 downto 1); -- SRR
+                        if (RESULT (BITS-1 downto 0) = 0)
+                          then Z := '1';
+                          else Z := '0';
+                        end if;
+                        C := RESULT (BITS);
+                        N := RESULT (BITS-1);
+                        A := RESULT (BITS-1 downto 0);
+        when "0111" =>  RESULT := A(0) & N & A(BITS-1 downto 1); -- ASR
+                        if (RESULT (BITS-1 downto 0) = 0)
+                          then Z := '1';
+                          else Z := '0';
+                        end if;
+                        C := RESULT (BITS);
+                        N := RESULT (BITS-1);
+                        A := RESULT (BITS-1 downto 0);
+        when "1000" =>  RESULT := resize(A, BITS+1) or resize(B, BITS+1); -- OR
+                        if (RESULT (BITS-1 downto 0) = 0)
+                          then Z := '1';
+                          else Z := '0';
+                        end if;
+                        N := RESULT (BITS-1);
+                        A := RESULT (BITS-1 downto 0);
+        when "1001" =>  RESULT := resize(A, BITS+1) and resize(B, BITS+1); -- AND
+                        if (RESULT (BITS-1 downto 0) = 0)
+                          then Z := '1';
+                          else Z := '0';
+                        end if;
+                        N := RESULT (BITS-1);
+                        A := RESULT (BITS-1 downto 0);
+        when "1010" =>  RESULT := resize(A, BITS+1) xor resize(B, BITS+1); -- XOR
+                        if (RESULT (BITS-1 downto 0) = 0)
+                          then Z := '1';
+                          else Z := '0';
+                        end if;
+                        N := RESULT (BITS-1);
+                        A := RESULT (BITS-1 downto 0);
+        when "1011" =>  RESULT := not resize(A, BITS+1); -- NOT
+                        if (RESULT (BITS-1 downto 0) = 0)
+                          then Z := '1';
+                          else Z := '0';
+                        end if;
+                        N := RESULT (BITS-1);
+                        A := RESULT (BITS-1 downto 0);
+        when "1100" =>  RESULT := '0' & unsigned(DIN); -- LDA
+                        if (unsigned(DIN) = 0)
+                          then Z := '1';
+                          else Z := '0';
+                        end if;
+                        N := RESULT (BITS-1);
+                        A := RESULT (BITS-1 downto 0);
+        when "1101" =>  RESULT := '0' & unsigned(DIN); -- LDB
+                        if (unsigned(DIN) = 0)
+                          then Z := '1';
+                          else Z := '0';
+                        end if;
+                        N := RESULT (BITS-1);
+                        B := RESULT (BITS-1 downto 0);
+        when "1110" =>  C := '0'; -- CLC
+        when "1111" =>  C := '1'; -- SEC
+        when others => report "Illegal OPCODE" severity error;
+      end case;
+    end if;
+  end process;
+end architecture;
